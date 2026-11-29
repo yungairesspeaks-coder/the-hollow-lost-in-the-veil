@@ -1,0 +1,49 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "THE HOLLOW Trailer Control API",
+    "version": "1.0.0",
+    "description": "ChatGPT Action interface to a private backend that securely calls Agnes AI."
+  },
+  "servers": [{"url": "https://YOUR-RAILWAY-DOMAIN.up.railway.app"}],
+  "security": [{"IntegrationKey": []}],
+  "paths": {
+    "/v1/trailer/scenes": {
+      "get": {
+        "operationId": "listTrailerScenes",
+        "summary": "List the 15 trailer scenes",
+        "responses": {"200": {"description": "Scene manifest"}}
+      }
+    },
+    "/v1/trailer/scenes/{scene_id}/generate": {
+      "post": {
+        "operationId": "generateTrailerScene",
+        "summary": "Submit one trailer scene to Agnes",
+        "parameters": [{"name":"scene_id","in":"path","required":true,"schema":{"type":"string"}}],
+        "requestBody": {
+          "required": false,
+          "content": {"application/json": {"schema": {
+            "type":"object",
+            "properties": {
+              "prompt_override":{"type":"string","maxLength":4000},
+              "seconds":{"type":"integer","minimum":4,"maximum":12,"default":8},
+              "model":{"type":"string","enum":["agnes-video-2.5-flash","agnes-video-2.5"]}
+            }
+          }}}
+        },
+        "responses": {"200":{"description":"Agnes generation task accepted"}}
+      }
+    },
+    "/v1/trailer/tasks/{video_id}": {
+      "get": {
+        "operationId":"getTrailerTaskStatus",
+        "summary":"Check an Agnes video task and return its output URL when ready",
+        "parameters":[{"name":"video_id","in":"path","required":true,"schema":{"type":"string"}}],
+        "responses":{"200":{"description":"Task status and output URL"}}
+      }
+    }
+  },
+  "components": {"securitySchemes": {
+    "IntegrationKey":{"type":"apiKey","in":"header","name":"X-Integration-Key"}
+  }}
+}
