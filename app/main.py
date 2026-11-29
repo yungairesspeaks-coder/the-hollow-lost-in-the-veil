@@ -28,6 +28,10 @@ def init_db():
             video_id TEXT PRIMARY KEY, scene_id TEXT NOT NULL, title TEXT NOT NULL,
             model_name TEXT NOT NULL, created_at INTEGER NOT NULL, raw_json TEXT
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS scene_submissions (
+            scene_id TEXT PRIMARY KEY, state TEXT NOT NULL, video_id TEXT,
+            error TEXT, updated_at INTEGER NOT NULL
+        )""")
 init_db()
 
 def require_action_key(x_integration_key: Optional[str] = Header(default=None)):
@@ -50,6 +54,80 @@ class GenerateRequest(BaseModel):
     prompt_override: Optional[str] = Field(default=None, max_length=4000)
     seconds: int = Field(default=8, ge=4, le=12)
     model: Optional[str] = None
+
+
+async def submit_scene_once(scene, model):
+    """Submit one scene and persist its provider task ID; do not resubmit accepted scenes."""
+    scene_id = scene["scene_id"]
+    with db() as con:
+        existing = con.execute("SELECT * FROM scene_submissions WHERE scene_id=?", (scene_id,)).fetchone()
+        if existing and existing["state"] == "accepted":
+            return {"scene_id": scene_id, "title": scene["title"], "video_id": existing["video_id"], "status": "already_submitted"}
+        if existing and existing["state"] == "submitting":
+            raise HTTPException(409, f"Scene {scene_id} is already being submitted; refusing a duplicate.")
+        con.execute("INSERT OR REPLACE INTO scene_submissions(scene_id,state,video_id,error,updated_at) VALUES (?,?,?,?,?)",
+                    (scene_id, "submitting", None, None, int(time.time())))
+    payload = {"model": model, "prompt": scene["prompt"], "mode": "text",
+               "seconds": str(scene.get("seconds", 8)),
+               "size": scene.get("size", "720P"), "aspect_ratio": "16:9"}
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            response = await client.post(f"{AGNES_BASE_URL}/v1/videos",
+                headers={"Authorization": f"Bearer {AGNES_API_KEY}", "Content-Type": "application/json"},
+                json=payload)
+        if response.status_code >= 400:
+            detail = f"Agnes HTTP {response.status_code}: {response.text[:900]}"
+            with db() as con:
+                con.execute("UPDATE scene_submissions SET state='failed',error=?,updated_at=? WHERE scene_id=?",
+                            (detail, int(time.time()), scene_id))
+            raise HTTPException(response.status_code if response.status_code in (400,401,403,404,429,503) else 502,
+                                {"scene_id": scene_id, "message": "Agnes rejected this scene.", "details": detail})
+        data = response.json()
+        video_id = data.get("video_id") or data.get("id") or data.get("task_id")
+        if not video_id:
+            raise ValueError("Agnes response did not include a video_id/task_id.")
+        with db() as con:
+            con.execute("INSERT OR REPLACE INTO tasks VALUES (?,?,?,?,?,?)",
+                        (str(video_id), scene_id, scene["title"], model, int(time.time()), json.dumps(data)))
+            con.execute("UPDATE scene_submissions SET state='accepted',video_id=?,error=NULL,updated_at=? WHERE scene_id=?",
+                        (str(video_id), int(time.time()), scene_id))
+        return {"scene_id": scene_id, "title": scene["title"], "video_id": str(video_id),
+                "model_name": model, "status": data.get("status", "queued")}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        with db() as con:
+            con.execute("UPDATE scene_submissions SET state='failed',error=?,updated_at=? WHERE scene_id=?",
+                        (str(exc)[:900], int(time.time()), scene_id))
+        raise HTTPException(502, {"scene_id": scene_id, "message": "Scene submission failed.", "details": str(exc)[:900]})
+
+
+@app.post("/v1/trailer/submit-all", dependencies=[Depends(require_action_key)])
+async def submit_all_scenes():
+    if not AGNES_API_KEY:
+        raise HTTPException(503, "AGNES_API_KEY is not configured on the server.")
+    model = MODEL
+    if model not in ("agnes-video-2.5-flash", "agnes-video-2.5"):
+        raise HTTPException(400, "Unsupported Agnes model.")
+    if model == "agnes-video-2.5" and os.getenv("ALLOW_PAID_AGNES_MODEL", "false").lower() != "true":
+        raise HTTPException(403, "Paid Agnes model disabled. Review pricing before enabling.")
+    scenes = get_scenes()
+    if len(scenes) != 15:
+        raise HTTPException(500, f"Expected exactly 15 trailer scenes; found {len(scenes)}.")
+    accepted = []
+    for scene in scenes:
+        result = await submit_scene_once(scene, model)
+        accepted.append(result)
+    return {"project": "THE HOLLOW: LOST IN THE VEIL", "submitted_count": len(accepted),
+            "target_count": 15, "model_name": model, "tasks": accepted,
+            "message": "All 15 scene requests were accepted or were already submitted. Poll each video_id for completion."}
+
+
+@app.get("/v1/trailer/submissions", dependencies=[Depends(require_action_key)])
+def list_submissions():
+    with db() as con:
+        rows = con.execute("SELECT scene_id,state,video_id,error,updated_at FROM scene_submissions ORDER BY scene_id").fetchall()
+    return {"submission_count": len(rows), "submissions": [dict(row) for row in rows]}
 
 @app.get("/health")
 def health():
