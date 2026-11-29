@@ -37,7 +37,7 @@ This repository contains the current design foundation and an Agnes AI cinematic
 The two-minute trailer is designed as 15 cinematic beats, each targeting 8 seconds. The scene prompts and voiceover lines are in `trailer/scenes.json`. Visual direction: 16:9 cinematic horror, photorealistic Unreal Engine 5-inspired imagery. AI-generated concept footage must not be represented as captured gameplay.
 
 ## Agnes AI bridge
-The FastAPI service in `app/main.py` connects ChatGPT Actions to the Agnes video API. It supports health checks, scene listing, clip generation, and task polling.
+The FastAPI service in `app/main.py` connects ChatGPT Actions to the Agnes video API. It supports health checks, scene listing, individual clip generation, bulk submission of all 15 scenes, submission tracking, and task polling. `POST /v1/trailer/submit-all` submits each scene sequentially and stops on the first provider error; accepted scene IDs are persisted to avoid duplicate accepted jobs.
 
 ### Required environment variables
 Copy `.env.example` into your deployment's variable configuration. Set real values only in Railway's private Variables panel—never commit secrets.
